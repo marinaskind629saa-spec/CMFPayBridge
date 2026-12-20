@@ -477,6 +477,10 @@ class MainActivity : Activity() {
     }
 
     private fun logPacket(characteristic: UUID, value: ByteArray) {
+        if (characteristic == uuid("77D4FF02-2FE2-2334-0D35-9CCD078F529C")) {
+            log("RX shell (${value.size} bytes): содержимое скрыто (может содержать секрет сопряжения).")
+            return
+        }
         val hex = value.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
         log("RX ${characteristic} (${value.size} bytes):\n$hex")
     }
