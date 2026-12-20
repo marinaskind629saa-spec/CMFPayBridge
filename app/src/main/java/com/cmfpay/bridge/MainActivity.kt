@@ -21,6 +21,8 @@ import android.widget.TextView
 import java.util.ArrayDeque
 import java.util.UUID
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.security.SecureRandom
 
 /**
  * Read-only BLE protocol diagnostic for CMF Watch Pro D395.
@@ -52,6 +54,8 @@ class MainActivity : Activity() {
     private var negotiatedMtu = 23
     private var k1: ByteArray? = null
     private var sessionKey: ByteArray? = null
+    private var authAppSecret: ByteArray? = null
+    private var authRandom1: ByteArray? = null
     private var writeInProgress = false
     private val commandQueue = ArrayDeque<ByteArray>()
 
@@ -237,7 +241,7 @@ class MainActivity : Activity() {
             if (waitingForDescriptor) return
             if (notificationQueue.isEmpty()) {
                 log("Подписка на RX-каналы завершена.")
-                probeShellGetSecret()
+                beginAuthentication()
                 return
             }
 
@@ -302,7 +306,10 @@ class MainActivity : Activity() {
             value: ByteArray
         ) {
             logPacket(characteristic.uuid, value)
-            if (characteristic.uuid == uuid("77D4FF02-2FE2-2334-0D35-9CCD078F529C")) handleShellReply(value)
+            when (characteristic.uuid) {
+                uuid("77D4FF02-2FE2-2334-0D35-9CCD078F529C") -> handleShellReply(value)
+                uuid("0000FFF1-0000-1000-8000-00805F9B34FB") -> handleAuthFrame(value)
+            }
         }
 
         @Suppress("DEPRECATION")
@@ -311,7 +318,10 @@ class MainActivity : Activity() {
         ) {
             val value = characteristic.value ?: byteArrayOf()
             logPacket(characteristic.uuid, value)
-            if (characteristic.uuid == uuid("77D4FF02-2FE2-2334-0D35-9CCD078F529C")) handleShellReply(value)
+            when (characteristic.uuid) {
+                uuid("77D4FF02-2FE2-2334-0D35-9CCD078F529C") -> handleShellReply(value)
+                uuid("0000FFF1-0000-1000-8000-00805F9B34FB") -> handleAuthFrame(value)
+            }
         }
 
         override fun onCharacteristicWrite(
@@ -325,6 +335,92 @@ class MainActivity : Activity() {
                 commandQueue.clear()
             }
             writeNextCommand(bluetoothGatt)
+        }
+    }
+
+    private fun beginAuthentication() {
+        val stored = getPreferences(Context.MODE_PRIVATE).getString("cmf_k1", null)
+        if (!stored.isNullOrBlank()) {
+            try {
+                k1 = CmfProtocol.parseK1(stored)
+                sessionKey = k1
+                log("Найден локальный K1. Запускаю стандартный D395 handshake.")
+                sendAuthCommand(0x8049, byteArrayOf(0xA5.toByte()) + Build.MODEL.toByteArray(StandardCharsets.UTF_8))
+                return
+            } catch (e: Exception) {
+                log("Сохранённый K1 некорректен: ${e.message}. Перехожу к shell pairing.")
+            }
+        }
+        probeShellGetSecret()
+    }
+
+    private fun sendPairRequest(secret: ByteArray) {
+        try {
+            val random1 = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            val signedRandom1 = MessageDigest.getInstance("SHA-256").digest(random1 + secret)
+            authAppSecret = secret
+            authRandom1 = random1
+            val frame = CmfProtocol.encodePlaintext(0x8047, random1 + signedRandom1, negotiatedMtu)
+            commandQueue.add(frame)
+            gatt?.let { writeNextCommand(it) }
+            log("PAIR TX: AUTH_PAIR_REQUEST отправлен. Если часы покажут запрос сопряжения, подтверди его на экране.")
+        } catch (e: Exception) {
+            log("PAIR: не удалось сформировать запрос: ${e.message}")
+        }
+    }
+
+    private fun sendAuthCommand(command: Int, payload: ByteArray) {
+        val key = sessionKey ?: run { log("AUTH: отсутствует сессионный ключ."); return }
+        try {
+            val frame = CmfProtocol.encode(command, payload, key, negotiatedMtu)
+            commandQueue.add(frame)
+            gatt?.let { writeNextCommand(it) }
+            log("AUTH TX cmd=0x${command.toString(16).uppercase()} (${frame.size} bytes)")
+        } catch (e: Exception) {
+            log("AUTH: ошибка формирования команды: ${e.message}")
+        }
+    }
+
+    private fun handleAuthFrame(frame: ByteArray) {
+        try {
+            if (sessionKey == null) {
+                val pair = CmfProtocol.decodePlaintextPairReply(frame)
+                val secret = authAppSecret ?: throw IllegalStateException("Нет authAppSecret")
+                val random1 = authRandom1 ?: throw IllegalStateException("Нет random1")
+                val random2 = pair.copyOfRange(0, 16)
+                val signedRandom2 = pair.copyOfRange(16, 48)
+                val expected = MessageDigest.getInstance("SHA-256").digest(random2 + secret)
+                require(MessageDigest.isEqual(signedRandom2, expected)) { "AUTH_PAIR_REPLY signature mismatch" }
+                val newK1 = MessageDigest.getInstance("SHA-256").digest(random1 + random2 + secret).copyOf(16)
+                k1 = newK1
+                sessionKey = newK1
+                val hex = newK1.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                getPreferences(Context.MODE_PRIVATE).edit().putString("cmf_k1", hex).apply()
+                authAppSecret = null
+                authRandom1 = null
+                log("PAIR OK: подпись проверена; K1 вычислен и сохранён локально.")
+                sendAuthCommand(0x8049, byteArrayOf(0xA5.toByte()) + Build.MODEL.toByteArray(StandardCharsets.UTF_8))
+                return
+            }
+            val packet = CmfProtocol.decode(frame, sessionKey!!)
+            log("AUTH RX cmd=0x${packet.command.toString(16).uppercase()} payload=${packet.payload.size} bytes")
+            when (packet.command) {
+                0x0049 -> {
+                    log("AUTH: получен AUTH_WATCH_MAC; запрашиваю nonce.")
+                    sendAuthCommand(0x804B, byteArrayOf(0xA5.toByte()))
+                }
+                0x004C -> {
+                    val baseKey = k1 ?: throw IllegalStateException("K1 отсутствует")
+                    sessionKey = CmfProtocol.deriveSessionKey(packet.payload, baseKey)
+                    log("AUTH: nonce получен; отправляю подтверждение.")
+                    sendAuthCommand(0x804D, byteArrayOf(0xA5.toByte()))
+                }
+                0x0004 -> log("УСПЕХ: часы подтвердили AUTHENTICATED_CONFIRM_REPLY. Сессия авторизована.")
+                0xA061 -> log("AUTH FAILED: часы отклонили авторизацию.")
+                else -> log("AUTH: неизвестный ответ 0x${packet.command.toString(16)}")
+            }
+        } catch (e: Exception) {
+            log("AUTH/PAIR: ответ не прошёл проверку: ${e.message}")
         }
     }
 
@@ -368,7 +464,10 @@ class MainActivity : Activity() {
                 val match = Regex("GETSECRET:([0-9a-fA-F]{32})").find(reply)
                 if (match != null && reply.contains(",OK")) {
                     log("SHELL RESULT: GETSECRET поддерживается; получен 16-байтовый секрет. Значение скрыто.")
-                    log("Это authAppSecret, не готовый K1. Нужен отдельный подтверждённый AUTH_PAIR обмен.")
+                    log("Получен временный секрет. Запускаю AUTH_PAIR обмен.")
+                    val secretHex = Regex("GETSECRET:([0-9a-fA-F]{32})").find(reply)!!.groupValues[1]
+                    val secret = secretHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                    sendPairRequest(secret)
                 } else log("SHELL RESULT: ответ GETSECRET получен, но формат/статус не подтверждён; содержимое скрыто.")
             }
             reply.contains("ERROR", true) || reply.contains("FAIL", true) -> log("SHELL RESULT: часы отказали: ${reply.take(80)}")
