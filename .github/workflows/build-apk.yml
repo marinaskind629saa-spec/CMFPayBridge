@@ -3,7 +3,8 @@ name: Build CMF Pay Bridge APK
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -41,3 +42,4 @@ jobs:
         with:
           name: CMFPayBridge-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
