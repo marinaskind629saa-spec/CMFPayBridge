@@ -14,6 +14,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -46,6 +47,7 @@ class MainActivity : Activity() {
     private var gatt: BluetoothGatt? = null
     private val notificationQueue = ArrayDeque<BluetoothGattCharacteristic>()
     private var waitingForDescriptor = false
+    private lateinit var keyInput: EditText
 
     private val bluetoothManager: BluetoothManager
         get() = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
@@ -75,6 +77,25 @@ class MainActivity : Activity() {
             setPadding(20, 20, 20, 20)
         }
 
+        keyInput = EditText(this).apply {
+            hint = "K1: 32 hex-символа (хранится только на телефоне)"
+            singleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setText(getPreferences(Context.MODE_PRIVATE).getString("cmf_k1", ""))
+        }
+        val saveKeyButton = Button(this).apply {
+            text = "Сохранить K1 на телефоне"
+            setOnClickListener {
+                val value = keyInput.text.toString().trim().removePrefix("0x").removePrefix("0X")
+                if (value.matches(Regex("[0-9a-fA-F]{32}"))) {
+                    getPreferences(Context.MODE_PRIVATE).edit().putString("cmf_k1", value).apply()
+                    log("K1 сохранён локально. Не отправляйте его никому.")
+                } else {
+                    log("K1 не сохранён: требуется ровно 32 шестнадцатеричных символа.")
+                }
+            }
+        }
         val connectButton = Button(this).apply {
             text = "Подключиться к часам"
             setOnClickListener {
@@ -93,6 +114,8 @@ class MainActivity : Activity() {
             addView(android.view.View(this@MainActivity), LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, (126 * resources.displayMetrics.density).toInt()
             ))
+            addView(keyInput)
+            addView(saveKeyButton)
             addView(connectButton)
             addView(disconnectButton)
             addView(ScrollView(this@MainActivity).apply { addView(output) },
