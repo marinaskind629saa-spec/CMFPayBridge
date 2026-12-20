@@ -25,11 +25,11 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 
 /**
- * Read-only BLE protocol diagnostic for CMF Watch Pro D395.
+ * CMF Watch Pro D395 BLE client.
  *
- * It enables notifications on known Gadgetbridge receive characteristics.
- * It deliberately sends no undocumented watch commands and does not attempt
- * authentication until the K1 flow is implemented.
+ * Uses the documented shell pairing exchange when no local K1 exists,
+ * then performs the documented encrypted authentication handshake.
+ * Shell secrets are never printed to the UI or diagnostic log.
  */
 class MainActivity : Activity() {
 
