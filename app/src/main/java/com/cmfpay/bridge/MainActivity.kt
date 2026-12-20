@@ -1,4 +1,3 @@
-
 package com.cmfpay.bridge
 
 import android.Manifest
@@ -21,54 +20,49 @@ import android.widget.TextView
 import java.util.ArrayDeque
 import java.util.UUID
 
+/**
+ * Read-only BLE protocol diagnostic for CMF Watch Pro D395.
+ *
+ * It enables notifications on known Gadgetbridge receive characteristics.
+ * It deliberately sends no undocumented watch commands and does not attempt
+ * authentication until the K1 flow is implemented.
+ */
 class MainActivity : Activity() {
 
     private val deviceAddress = "2C:BE:EB:EF:FF:00"
 
-    private val serviceId =
-        UUID.fromString("0000FFD0-0000-1000-8000-00805F9B34FB")
+    private data class NotifyTarget(val service: UUID, val characteristic: UUID)
 
-    private val notifyId =
-        UUID.fromString("0000FFD2-0000-1000-8000-00805F9B34FB")
+    private val targets = listOf(
+        NotifyTarget(uuid("0000FFF0-0000-1000-8000-00805F9B34FB"), uuid("0000FFF1-0000-1000-8000-00805F9B34FB")),
+        NotifyTarget(uuid("02F00000-0000-0000-0000-00000000FFE0"), uuid("02F00000-0000-0000-0000-00000000FFE2")),
+        NotifyTarget(uuid("77D4E67C-2FE2-2334-0D35-9CCD078F529C"), uuid("77D4FF02-2FE2-2334-0D35-9CCD078F529C")),
+        NotifyTarget(uuid("0000FFD0-0000-1000-8000-00805F9B34FB"), uuid("0000FFD2-0000-1000-8000-00805F9B34FB")),
+        NotifyTarget(uuid("0000FFD0-0000-1000-8000-00805F9B34FB"), uuid("0000FFD3-0000-1000-8000-00805F9B34FB"))
+    )
 
-    private val writeNotifyId =
-        UUID.fromString("0000FFD3-0000-1000-8000-00805F9B34FB")
-
-    private val cccdId =
-        UUID.fromString("00002902-0000-1000-8000-00805F9B34FB")
-
+    private val cccdId = uuid("00002902-0000-1000-8000-00805F9B34FB")
     private lateinit var output: TextView
     private var gatt: BluetoothGatt? = null
-
-    private val notificationQueue =
-        ArrayDeque<BluetoothGattCharacteristic>()
-
+    private val notificationQueue = ArrayDeque<BluetoothGattCharacteristic>()
     private var waitingForDescriptor = false
 
     private val bluetoothManager: BluetoothManager
-        get() = getSystemService(
-            Context.BLUETOOTH_SERVICE
-        ) as BluetoothManager
+        get() = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+
+    private fun uuid(value: String) = UUID.fromString(value)
 
     private fun log(message: String) {
-        runOnUiThread {
-            output.append("\n$message")
-        }
+        runOnUiThread { output.append("\n$message") }
     }
 
-    private fun hasPermissions(): Boolean {
-        return Build.VERSION.SDK_INT < 31 ||
-            checkSelfPermission(
-                Manifest.permission.BLUETOOTH_CONNECT
-            ) == PackageManager.PERMISSION_GRANTED
-    }
+    private fun hasPermissions(): Boolean =
+        Build.VERSION.SDK_INT < 31 ||
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
 
     private fun requestBtPermissions() {
         if (Build.VERSION.SDK_INT >= 31) {
-            requestPermissions(
-                arrayOf(Manifest.permission.BLUETOOTH_CONNECT),
-                100
-            )
+            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 100)
         }
     }
 
@@ -76,27 +70,20 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         output = TextView(this).apply {
-            text = "CMF Pay Bridge\nДиагностика CMF Watch Pro\n"
-            textSize = 15f
+            text = "CMF Pay Bridge 0.2.0\nCMF Watch Pro D395 — BLE diagnostics\nRead-only: no watch commands are sent.\n"
+            textSize = 14f
             setPadding(20, 20, 20, 20)
         }
 
         val connectButton = Button(this).apply {
-            text = "Подключиться к CMF Watch Pro"
+            text = "Подключиться к часам"
             setOnClickListener {
-                if (hasPermissions()) {
-                    connectToWatch()
-                } else {
-                    requestBtPermissions()
-                }
+                if (hasPermissions()) connectToWatch() else requestBtPermissions()
             }
         }
-
         val disconnectButton = Button(this).apply {
             text = "Отключиться"
-            setOnClickListener {
-                disconnectWatch()
-            }
+            setOnClickListener { disconnectWatch() }
         }
 
         val layout = LinearLayout(this).apply {
@@ -104,49 +91,26 @@ class MainActivity : Activity() {
             setPadding(16, 16, 16, 16)
             addView(connectButton)
             addView(disconnectButton)
-
-            addView(
-                ScrollView(this@MainActivity).apply {
-                    addView(output)
-                },
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    0,
-                    1f
-                )
-            )
+            addView(ScrollView(this@MainActivity).apply { addView(output) },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         }
-
         setContentView(layout)
     }
 
     private fun connectToWatch() {
         try {
             val adapter = bluetoothManager.adapter
-
             if (adapter == null || !adapter.isEnabled) {
                 log("ОШИБКА: Bluetooth выключен.")
                 return
             }
-
             log("Подключение к $deviceAddress ...")
-
             gatt?.close()
-            gatt = null
-
-            val device = adapter.getRemoteDevice(deviceAddress)
-
-            gatt = device.connectGatt(
-                this,
-                false,
-                gattCallback,
-                BluetoothDevice.TRANSPORT_LE
+            gatt = adapter.getRemoteDevice(deviceAddress).connectGatt(
+                this, false, gattCallback, BluetoothDevice.TRANSPORT_LE
             )
-
         } catch (e: SecurityException) {
-            log("Ошибка разрешения: ${e.message}")
-        } catch (e: IllegalArgumentException) {
-            log("Некорректный MAC-адрес: ${e.message}")
+            log("Ошибка разрешения Bluetooth: ${e.message}")
         } catch (e: Exception) {
             log("Ошибка подключения: ${e.message}")
         }
@@ -162,178 +126,130 @@ class MainActivity : Activity() {
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
-
         override fun onConnectionStateChange(
-            bluetoothGatt: BluetoothGatt,
-            status: Int,
-            newState: Int
+            bluetoothGatt: BluetoothGatt, status: Int, newState: Int
         ) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                log("Ошибка соединения. Код: $status")
+                log("Ошибка соединения. GATT status=$status")
                 return
             }
-
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> {
-                    log("CONNECTED: часы подключены.")
-                    log("Поиск BLE-сервисов...")
+                    log("CONNECTED. Запрашиваю GATT-сервисы…")
                     bluetoothGatt.discoverServices()
                 }
-
                 BluetoothProfile.STATE_DISCONNECTED -> {
-                    log("DISCONNECTED: соединение закрыто.")
+                    log("DISCONNECTED.")
                     notificationQueue.clear()
                     waitingForDescriptor = false
                 }
             }
         }
 
-        override fun onServicesDiscovered(
-            bluetoothGatt: BluetoothGatt,
-            status: Int
-        ) {
+        override fun onServicesDiscovered(bluetoothGatt: BluetoothGatt, status: Int) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                log("Ошибка поиска сервисов: $status")
+                log("Ошибка обнаружения сервисов: $status")
                 return
             }
 
-            log("Сервисы обнаружены.")
-
-            val service = bluetoothGatt.getService(serviceId)
-
-            if (service == null) {
-                log("Сервис FFD0 НЕ найден.")
-                log("Доступные сервисы:")
-
-                for (item in bluetoothGatt.services) {
-                    log(item.uuid.toString())
+            log("GATT-сервисы обнаружены (${bluetoothGatt.services.size}):")
+            bluetoothGatt.services.forEach { service ->
+                log("SERVICE ${service.uuid}")
+                service.characteristics.forEach { characteristic ->
+                    val p = characteristic.properties
+                    val flags = buildList {
+                        if (p and BluetoothGattCharacteristic.PROPERTY_READ != 0) add("READ")
+                        if (p and BluetoothGattCharacteristic.PROPERTY_WRITE != 0) add("WRITE")
+                        if (p and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) add("WRITE_NO_RESPONSE")
+                        if (p and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0) add("NOTIFY")
+                        if (p and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0) add("INDICATE")
+                    }
+                    log("  CHAR ${characteristic.uuid} [${flags.joinToString()}]")
                 }
-                return
             }
-
-            log("Сервис FFD0 найден.")
-
-            val ffd1 = service.getCharacteristic(
-                UUID.fromString(
-                    "0000FFD1-0000-1000-8000-00805F9B34FB"
-                )
-            )
-
-            val ffd2 = service.getCharacteristic(notifyId)
-            val ffd3 = service.getCharacteristic(writeNotifyId)
-
-            log("FFD1 найден: ${ffd1 != null}")
-            log("FFD2 найден: ${ffd2 != null}")
-            log("FFD3 найден: ${ffd3 != null}")
 
             notificationQueue.clear()
-
-            if (ffd2 != null &&
-                ffd2.properties and
-                BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0
-            ) {
-                notificationQueue.add(ffd2)
+            targets.forEach { target ->
+                val characteristic = bluetoothGatt
+                    .getService(target.service)
+                    ?.getCharacteristic(target.characteristic)
+                if (characteristic == null) {
+                    log("NOT FOUND: ${target.characteristic}")
+                } else {
+                    val p = characteristic.properties
+                    val canNotify = p and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0
+                    val canIndicate = p and BluetoothGattCharacteristic.PROPERTY_INDICATE != 0
+                    if (canNotify || canIndicate) {
+                        notificationQueue.add(characteristic)
+                        log("RX CHANNEL: ${characteristic.uuid}")
+                    } else {
+                        log("FOUND WITHOUT NOTIFY/INDICATE: ${characteristic.uuid}")
+                    }
+                }
             }
-
-            if (ffd3 != null &&
-                ffd3.properties and
-                BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0
-            ) {
-                notificationQueue.add(ffd3)
-            }
-
             enableNextNotification(bluetoothGatt)
         }
 
-        private fun enableNextNotification(
-            bluetoothGatt: BluetoothGatt
-        ) {
+        private fun enableNextNotification(bluetoothGatt: BluetoothGatt) {
             if (waitingForDescriptor) return
-
             if (notificationQueue.isEmpty()) {
-                log("Настройка уведомлений завершена.")
+                log("Подписка на доступные RX-каналы завершена.")
+                log("Ожидание пакетов. Команды часам не отправлялись.")
                 return
             }
 
             val characteristic = notificationQueue.removeFirst()
-
             try {
-                val enabled =
-                    bluetoothGatt.setCharacteristicNotification(
-                        characteristic,
-                        true
-                    )
-
-                if (!enabled) {
+                val localEnabled = bluetoothGatt.setCharacteristicNotification(characteristic, true)
+                if (!localEnabled) {
                     log("Не удалось включить локальные уведомления: ${characteristic.uuid}")
                     enableNextNotification(bluetoothGatt)
                     return
                 }
-
-                val descriptor =
-                    characteristic.getDescriptor(cccdId)
-
+                val descriptor = characteristic.getDescriptor(cccdId)
                 if (descriptor == null) {
                     log("CCCD отсутствует: ${characteristic.uuid}")
                     enableNextNotification(bluetoothGatt)
                     return
                 }
 
-                waitingForDescriptor = true
-
-                if (Build.VERSION.SDK_INT >= 33) {
-                    val result = bluetoothGatt.writeDescriptor(
-                        descriptor,
+                val enableValue =
+                    if (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0)
                         BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    )
+                    else BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
 
+                waitingForDescriptor = true
+                if (Build.VERSION.SDK_INT >= 33) {
+                    val result = bluetoothGatt.writeDescriptor(descriptor, enableValue)
                     if (result != BluetoothGatt.GATT_SUCCESS) {
                         waitingForDescriptor = false
-                        log("Ошибка записи CCCD: $result")
+                        log("Ошибка записи CCCD ${characteristic.uuid}: $result")
                         enableNextNotification(bluetoothGatt)
-                    } else {
-                        log("Настройка уведомлений: ${characteristic.uuid}")
-                    }
+                    } else log("Включаю RX: ${characteristic.uuid}")
                 } else {
                     @Suppress("DEPRECATION")
-                    descriptor.value =
-                        BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-
+                    descriptor.value = enableValue
                     @Suppress("DEPRECATION")
-                    val result =
-                        bluetoothGatt.writeDescriptor(descriptor)
-
+                    val result = bluetoothGatt.writeDescriptor(descriptor)
                     if (!result) {
                         waitingForDescriptor = false
-                        log("Не удалось записать CCCD.")
+                        log("Не удалось записать CCCD: ${characteristic.uuid}")
                         enableNextNotification(bluetoothGatt)
-                    } else {
-                        log("Настройка уведомлений: ${characteristic.uuid}")
-                    }
+                    } else log("Включаю RX: ${characteristic.uuid}")
                 }
-
             } catch (e: Exception) {
                 waitingForDescriptor = false
-                log("Ошибка уведомлений: ${e.message}")
+                log("Ошибка настройки RX ${characteristic.uuid}: ${e.message}")
                 enableNextNotification(bluetoothGatt)
             }
         }
 
         override fun onDescriptorWrite(
-            bluetoothGatt: BluetoothGatt,
-            descriptor: BluetoothGattDescriptor,
-            status: Int
+            bluetoothGatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int
         ) {
             waitingForDescriptor = false
-
-            log(
-                "CCCD ${descriptor.characteristic.uuid}: " +
-                    if (status == BluetoothGatt.GATT_SUCCESS)
-                        "успешно включён"
-                    else
-                        "ошибка $status"
-            )
-
+            log("CCCD ${descriptor.characteristic.uuid}: " +
+                if (status == BluetoothGatt.GATT_SUCCESS) "OK" else "ошибка $status")
             enableNextNotification(bluetoothGatt)
         }
 
@@ -342,37 +258,27 @@ class MainActivity : Activity() {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
-            log(
-                "ПАКЕТ ${characteristic.uuid}:\n" +
-                    value.joinToString(" ") {
-                        "%02X".format(it.toInt() and 0xFF)
-                    }
-            )
+            logPacket(characteristic.uuid, value)
         }
 
         @Suppress("DEPRECATION")
         override fun onCharacteristicChanged(
-            bluetoothGatt: BluetoothGatt,
-            characteristic: BluetoothGattCharacteristic
+            bluetoothGatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic
         ) {
-            val value = characteristic.value ?: return
-
-            log(
-                "ПАКЕТ ${characteristic.uuid}:\n" +
-                    value.joinToString(" ") {
-                        "%02X".format(it.toInt() and 0xFF)
-                    }
-            )
+            logPacket(characteristic.uuid, characteristic.value ?: byteArrayOf())
         }
+    }
+
+    private fun logPacket(characteristic: UUID, value: ByteArray) {
+        val hex = value.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
+        log("RX ${characteristic} (${value.size} bytes):\n$hex")
     }
 
     override fun onDestroy() {
         try {
             gatt?.disconnect()
             gatt?.close()
-        } catch (_: Exception) {
-        }
-
+        } catch (_: Exception) { }
         gatt = null
         super.onDestroy()
     }
