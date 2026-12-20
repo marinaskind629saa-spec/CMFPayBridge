@@ -21,8 +21,20 @@ internal object CmfProtocol {
 
     data class Packet(val command: Int, val payload: ByteArray)
 
-    fun deriveSessionKey(nonce: ByteArray, k1: ByteArray): ByteArray =
-        MessageDigest.getInstance("SHA-256").digest(nonce + k1).copyOf(16)
+    fun parseK1(hex: String): ByteArray {
+        val normalized = hex.trim().removePrefix("0x").removePrefix("0X")
+        require(normalized.matches(Regex("[0-9a-fA-F]{32}"))) {
+            "K1 must contain exactly 32 hexadecimal characters"
+        }
+        return ByteArray(16) { i ->
+            normalized.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+    }
+
+    fun deriveSessionKey(nonce: ByteArray, k1: ByteArray): ByteArray {
+        require(k1.size == 16) { "K1 must be 16 bytes" }
+        return MessageDigest.getInstance("SHA-256").digest(nonce + k1).copyOf(16)
+    }
 
     fun encode(command: Int, payload: ByteArray, key: ByteArray, mtu: Int): ByteArray {
         require(key.size == 16) { "K1 must be 16 bytes" }
