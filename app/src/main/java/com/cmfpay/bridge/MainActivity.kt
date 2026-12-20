@@ -311,7 +311,7 @@ class MainActivity : Activity() {
         ) {
             val value = characteristic.value ?: byteArrayOf()
             logPacket(characteristic.uuid, value)
-            if (characteristic.uuid == uuid("0000FFF1-0000-1000-8000-00805F9B34FB")) handleAuthFrame(value)
+            if (characteristic.uuid == uuid("77D4FF02-2FE2-2334-0D35-9CCD078F529C")) handleShellReply(value)
         }
 
         override fun onCharacteristicWrite(
@@ -343,7 +343,7 @@ class MainActivity : Activity() {
             props and BluetoothGattCharacteristic.PROPERTY_WRITE != 0 -> BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
             else -> { log("SHELL PROBE: запись не поддерживается."); return }
         }
-        val command = "AT GETSECRET\\r\\n".toByteArray(StandardCharsets.US_ASCII)
+        val command = "AT GETSECRET\r\n".toByteArray(StandardCharsets.US_ASCII)
         try {
             log("SHELL PROBE: отправляю AT GETSECRET; ожидаю 77D4FF02. Секрет скрыт.")
             if (Build.VERSION.SDK_INT >= 33) {
@@ -362,7 +362,7 @@ class MainActivity : Activity() {
     }
 
     private fun handleShellReply(bytes: ByteArray) {
-        val reply = bytes.toString(StandardCharsets.UTF_8).trim().trimEnd('\\u0000')
+        val reply = bytes.toString(StandardCharsets.UTF_8).trim().trimEnd('\u0000')
         when {
             reply.startsWith("GETSECRET:") -> {
                 val match = Regex("GETSECRET:([0-9a-fA-F]{32})").find(reply)
