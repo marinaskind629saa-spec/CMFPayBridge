@@ -4,15 +4,10 @@ package com.cmfpay.bridge
 import android.Manifest
 import android.app.Activity
 import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothGatt
-import android.bluetooth.BluetoothGattCallback
-import android.bluetooth.BluetoothGattCharacteristic
-import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -21,22 +16,12 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import java.util.UUID
 
 class MainActivity : Activity() {
 
-    private val serviceId =
-        UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb")
-    private val notifyId =
-        UUID.fromString("0000fff1-0000-1000-8000-00805f9b34fb")
-    private val writeId =
-        UUID.fromString("0000fff2-0000-1000-8000-00805f9b34fb")
-    private val cccdId =
-        UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
-
     private lateinit var output: TextView
-    private var gatt: BluetoothGatt? = null
     private var scanning = false
+    private val foundDevices = mutableSetOf<String>()
 
     private val adapter: BluetoothAdapter?
         get() {
@@ -79,16 +64,19 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         output = TextView(this).apply {
-            text = "CMF Pay Bridge\nДиагностический режим BLE\n"
-            textSize = 16f
+            text = "CMF Pay Bridge\nДиагностика BLE\n"
+            textSize = 15f
             setPadding(20, 20, 20, 20)
         }
 
         val scanButton = Button(this).apply {
-            text = "Найти часы"
+            text = "Найти все BLE-устройства"
             setOnClickListener {
-                if (hasPermissions()) scanDevices()
-                else requestBtPermissions()
+                if (hasPermissions()) {
+                    scanDevices()
+                } else {
+                    requestBtPermissions()
+                }
             }
         }
 
@@ -115,196 +103,110 @@ class MainActivity : Activity() {
         val bluetooth = adapter
 
         if (bluetooth == null || !bluetooth.isEnabled) {
-            log("Bluetooth выключен или недоступен.")
+            log("ОШИБКА: Bluetooth выключен или недоступен.")
             return
         }
 
-        if (scanning) return
+        if (scanning) {
+            log("Сканирование уже выполняется.")
+            return
+        }
 
         try {
-            log("Поиск BLE-устройств...")
+            val scanner = bluetooth.bluetoothLeScanner
+
+            if (scanner == null) {
+                log("ОШИБКА: BLE Scanner недоступен.")
+                return
+            }
+
+            foundDevices.clear()
+            output.text = "CMF Pay Bridge\nДиагностика BLE\n"
+
+            log("Начинаю сканирование...")
             scanning = true
 
-            bluetooth.bluetoothLeScanner.startScan(scanCallback)
+            val settings = ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .build()
+
+            scanner.startScan(null, settings, scanCallback)
 
             output.postDelayed({
                 if (scanning) {
                     try {
-                        bluetooth.bluetoothLeScanner.stopScan(scanCallback)
-                    } catch (_: SecurityException) {
+                        scanner.stopScan(scanCallback)
+                    } catch (e: Exception) {
+                        log("Ошибка остановки: ${e.message}")
                     }
+
                     scanning = false
-                    log("Поиск завершён.")
+                    log("Сканирование завершено.")
+                    log("Всего найдено устройств: ${foundDevices.size}")
                 }
-            }, 12000)
+            }, 15000)
 
         } catch (e: SecurityException) {
             scanning = false
-            log("Нет разрешения Bluetooth: ${e.message}")
+            log("ОШИБКА РАЗРЕШЕНИЙ: ${e.message}")
+        } catch (e: Exception) {
+            scanning = false
+            log("ОШИБКА СКАНЕРА: ${e.message}")
         }
     }
 
     private val scanCallback = object : ScanCallback() {
+
         override fun onScanResult(
             callbackType: Int,
             result: ScanResult
         ) {
-            val device = result.device
-
             try {
-                val name = device.name ?: "Без имени"
-                log("Найдено: $name | ${device.address}")
+                val device = result.device
+                val address = device.address
 
-                if (name.contains("CMF", true) ||
-                    name.contains("Watch", true)) {
-                    try {
-                        adapter?.bluetoothLeScanner?.stopScan(this)
+                if (!foundDevices.add(address)) return
+
+                val name = result.scanRecord?.deviceName
+                    ?: try {
+                        device.name
                     } catch (_: SecurityException) {
+                        null
                     }
-                    scanning = false
-                    connect(device)
-                }
-            } catch (e: SecurityException) {
-                log("Ошибка доступа к устройству.")
+                    ?: "Без имени"
+
+                log(
+                    "УСТРОЙСТВО №${foundDevices.size}\n" +
+                    "Имя: $name\n" +
+                    "MAC: $address\n" +
+                    "RSSI: ${result.rssi} dBm\n" +
+                    "----------------------"
+                )
+
+            } catch (e: Exception) {
+                log("Ошибка обработки устройства: ${e.message}")
+            }
+        }
+
+        override fun onBatchScanResults(results: MutableList<ScanResult>) {
+            for (result in results) {
+                onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, result)
             }
         }
 
         override fun onScanFailed(errorCode: Int) {
             scanning = false
-            log("Ошибка сканирования: $errorCode")
-        }
-    }
-
-    private fun connect(device: BluetoothDevice) {
-        try {
-            log("Подключение к ${device.address}...")
-            gatt?.close()
-            gatt = device.connectGatt(
-                this,
-                false,
-                gattCallback,
-                BluetoothDevice.TRANSPORT_LE
-            )
-        } catch (e: SecurityException) {
-            log("Не удалось подключиться: ${e.message}")
-        }
-    }
-
-    private val gattCallback = object : BluetoothGattCallback() {
-
-        override fun onConnectionStateChange(
-            bluetoothGatt: BluetoothGatt,
-            status: Int,
-            newState: Int
-        ) {
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
-                log("Часы подключены. Поиск сервисов...")
-                bluetoothGatt.discoverServices()
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                log("Соединение разорвано. Код: $status")
-            }
-        }
-
-        override fun onServicesDiscovered(
-            bluetoothGatt: BluetoothGatt,
-            status: Int
-        ) {
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                log("Ошибка поиска сервисов: $status")
-                return
-            }
-
-            val service = bluetoothGatt.getService(serviceId)
-
-            if (service == null) {
-                log("Сервис FFF0 не найден.")
-                return
-            }
-
-            log("Сервис FFF0 найден.")
-
-            val notify = service.getCharacteristic(notifyId)
-            val write = service.getCharacteristic(writeId)
-
-            log("FFF1 Notify: ${notify != null}")
-            log("FFF2 Write: ${write != null}")
-
-            if (notify != null) {
-                enableNotifications(bluetoothGatt, notify)
-            }
-        }
-
-        private fun enableNotifications(
-            bluetoothGatt: BluetoothGatt,
-            characteristic: BluetoothGattCharacteristic
-        ) {
-            try {
-                bluetoothGatt.setCharacteristicNotification(
-                    characteristic,
-                    true
-                )
-
-                val descriptor = characteristic.getDescriptor(cccdId)
-
-                if (descriptor == null) {
-                    log("Дескриптор уведомлений не найден.")
-                    return
-                }
-
-                if (Build.VERSION.SDK_INT >= 33) {
-                    val result = bluetoothGatt.writeDescriptor(
-                        descriptor,
-                        BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    )
-                    log("Включение уведомлений: $result")
-                } else {
-                    @Suppress("DEPRECATION")
-                    descriptor.value =
-                        BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    @Suppress("DEPRECATION")
-                    val result = bluetoothGatt.writeDescriptor(descriptor)
-                    log("Включение уведомлений: $result")
-                }
-            } catch (e: SecurityException) {
-                log("Ошибка разрешения: ${e.message}")
-            }
-        }
-
-        override fun onDescriptorWrite(
-            bluetoothGatt: BluetoothGatt,
-            descriptor: BluetoothGattDescriptor,
-            status: Int
-        ) {
-            log("Настройка уведомлений: $status")
-        }
-
-        override fun onCharacteristicChanged(
-            bluetoothGatt: BluetoothGatt,
-            characteristic: BluetoothGattCharacteristic,
-            value: ByteArray
-        ) {
-            log("Получен пакет ${characteristic.uuid}: " +
-                value.joinToString(" ") { "%02X".format(it) })
-        }
-
-        @Suppress("DEPRECATION")
-        override fun onCharacteristicChanged(
-            bluetoothGatt: BluetoothGatt,
-            characteristic: BluetoothGattCharacteristic
-        ) {
-            val value = characteristic.value ?: return
-            log("Получен пакет: " +
-                value.joinToString(" ") { "%02X".format(it) })
+            log("ОШИБКА СКАНИРОВАНИЯ: код $errorCode")
         }
     }
 
     override fun onDestroy() {
         try {
-            gatt?.disconnect()
-            gatt?.close()
-        } catch (_: SecurityException) {
+            adapter?.bluetoothLeScanner?.stopScan(scanCallback)
+        } catch (_: Exception) {
         }
-        gatt = null
+
+        scanning = false
         super.onDestroy()
     }
 }
