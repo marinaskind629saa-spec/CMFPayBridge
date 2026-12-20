@@ -56,6 +56,32 @@ internal object CmfProtocol {
             .array()
     }
 
+    fun encodePlaintext(command: Int, payload: ByteArray, mtu: Int): ByteArray {
+        val crc = CRC32().apply { update(payload) }.value.toInt()
+        val body = ByteBuffer.allocate(payload.size + 4).order(ByteOrder.LITTLE_ENDIAN)
+            .put(payload).putInt(crc).array()
+        require(body.size + 11 <= mtu) { "Plaintext authentication packet exceeds negotiated MTU" }
+        return ByteBuffer.allocate(11 + body.size).order(ByteOrder.BIG_ENDIAN)
+            .put(HEADER).putShort(body.size.toShort()).putShort(0xffff.toShort())
+            .putShort(1).putShort(1).putShort(command.toShort()).put(body).array()
+    }
+
+    fun decodePlaintextPairReply(frame: ByteArray): ByteArray {
+        require(frame.size >= 11 + 48) { "AUTH_PAIR_REPLY frame is too short" }
+        val header = ByteBuffer.wrap(frame).order(ByteOrder.BIG_ENDIAN)
+        require(header.get() == HEADER) { "Invalid CMF frame header" }
+        val length = header.short.toInt() and 0xffff
+        val cmd1 = header.short.toInt() and 0xffff
+        val chunks = header.short.toInt() and 0xffff
+        val index = header.short.toInt() and 0xffff
+        val command = header.short.toInt() and 0xffff
+        require(cmd1 == 0xffff && chunks == 1 && index == 1 && command == 0x0048) {
+            "Unexpected plaintext pairing response"
+        }
+        require(length >= 48 && frame.size >= 11 + length) { "AUTH_PAIR_REPLY payload is truncated" }
+        return frame.copyOfRange(11, 11 + 48)
+    }
+
     fun decode(frame: ByteArray, key: ByteArray): Packet {
         require(frame.size >= 11 && frame[0] == HEADER) { "Invalid CMF frame header" }
         val header = ByteBuffer.wrap(frame).order(ByteOrder.BIG_ENDIAN)
