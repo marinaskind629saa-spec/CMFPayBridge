@@ -20,6 +20,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import java.util.ArrayDeque
 import java.util.UUID
+import java.nio.charset.StandardCharsets
 
 /**
  * Read-only BLE protocol diagnostic for CMF Watch Pro D395.
@@ -48,6 +49,11 @@ class MainActivity : Activity() {
     private val notificationQueue = ArrayDeque<BluetoothGattCharacteristic>()
     private var waitingForDescriptor = false
     private lateinit var keyInput: EditText
+    private var negotiatedMtu = 23
+    private var k1: ByteArray? = null
+    private var sessionKey: ByteArray? = null
+    private var writeInProgress = false
+    private val commandQueue = ArrayDeque<ByteArray>()
 
     private val bluetoothManager: BluetoothManager
         get() = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
@@ -72,7 +78,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         output = TextView(this).apply {
-            text = "CMF Pay Bridge 0.2.0\nCMF Watch Pro D395 — BLE diagnostics\nRead-only: no watch commands are sent.\n"
+            text = "CMF Pay Bridge 0.2.0\nCMF Watch Pro D395 — BLE + authentication\nK1 stays on this device.\n"
             textSize = 14f
             setPadding(20, 20, 20, 20)
         }
@@ -162,15 +168,25 @@ class MainActivity : Activity() {
             }
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> {
-                    log("CONNECTED. Запрашиваю GATT-сервисы…")
-                    bluetoothGatt.discoverServices()
+                    log("CONNECTED. Запрашиваю MTU…")
+                    if (!bluetoothGatt.requestMtu(247)) bluetoothGatt.discoverServices()
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     log("DISCONNECTED.")
                     notificationQueue.clear()
+                    commandQueue.clear()
                     waitingForDescriptor = false
+                    writeInProgress = false
+                    k1 = null
+                    sessionKey = null
                 }
             }
+        }
+
+        override fun onMtuChanged(bluetoothGatt: BluetoothGatt, mtu: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) negotiatedMtu = mtu
+            log("MTU: $negotiatedMtu")
+            bluetoothGatt.discoverServices()
         }
 
         override fun onServicesDiscovered(bluetoothGatt: BluetoothGatt, status: Int) {
@@ -220,8 +236,8 @@ class MainActivity : Activity() {
         private fun enableNextNotification(bluetoothGatt: BluetoothGatt) {
             if (waitingForDescriptor) return
             if (notificationQueue.isEmpty()) {
-                log("Подписка на доступные RX-каналы завершена.")
-                log("Ожидание пакетов. Команды часам не отправлялись.")
+                log("Подписка на RX-каналы завершена.")
+                startAuthentication()
                 return
             }
 
@@ -286,13 +302,129 @@ class MainActivity : Activity() {
             value: ByteArray
         ) {
             logPacket(characteristic.uuid, value)
+            if (characteristic.uuid == uuid("0000FFF1-0000-1000-8000-00805F9B34FB")) handleAuthFrame(value)
         }
 
         @Suppress("DEPRECATION")
         override fun onCharacteristicChanged(
             bluetoothGatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic
         ) {
-            logPacket(characteristic.uuid, characteristic.value ?: byteArrayOf())
+            val value = characteristic.value ?: byteArrayOf()
+            logPacket(characteristic.uuid, value)
+            if (characteristic.uuid == uuid("0000FFF1-0000-1000-8000-00805F9B34FB")) handleAuthFrame(value)
+        }
+
+        override fun onCharacteristicWrite(
+            bluetoothGatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int
+        ) {
+            writeInProgress = false
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                log("Ошибка записи ${characteristic.uuid}: GATT $status")
+                commandQueue.clear()
+            }
+            writeNextCommand(bluetoothGatt)
+        }
+    }
+
+    private fun startAuthentication() {
+        val stored = getPreferences(Context.MODE_PRIVATE).getString("cmf_k1", null)
+        if (stored.isNullOrBlank()) {
+            log("АВТОРИЗАЦИЯ НЕ НАЧАТА: сначала сохраните K1 (32 hex-символа).")
+            return
+        }
+        try {
+            k1 = CmfProtocol.parseK1(stored)
+            sessionKey = k1
+            log("Начинаю D395 handshake: AUTH_PHONE_NAME (K1).")
+            val payload = byteArrayOf(0xA5.toByte()) +
+                android.os.Build.MODEL.toByteArray(StandardCharsets.UTF_8)
+            sendAuthCommand(0x8049, payload)
+        } catch (e: Exception) {
+            log("Ошибка подготовки авторизации: ${e.message}")
+        }
+    }
+
+    private fun sendAuthCommand(command: Int, payload: ByteArray) {
+        val key = sessionKey ?: run {
+            log("Нет ключа шифрования; команда отменена.")
+            return
+        }
+        try {
+            val frame = CmfProtocol.encode(command, payload, key, negotiatedMtu)
+            commandQueue.add(frame)
+            gatt?.let { writeNextCommand(it) }
+            log("TX AUTH cmd=0x${command.toString(16).uppercase()} (${frame.size} bytes)")
+        } catch (e: Exception) {
+            log("Не удалось сформировать AUTH cmd=0x${command.toString(16)}: ${e.message}")
+        }
+    }
+
+    private fun writeNextCommand(activeGatt: BluetoothGatt) {
+        if (writeInProgress || commandQueue.isEmpty()) return
+        val characteristic = activeGatt.getService(uuid("0000FFF0-0000-1000-8000-00805F9B34FB"))
+            ?.getCharacteristic(uuid("0000FFF2-0000-1000-8000-00805F9B34FB"))
+        if (characteristic == null) {
+            log("ОШИБКА: FFF2 command-write characteristic не найдена.")
+            commandQueue.clear()
+            return
+        }
+        val frame = commandQueue.removeFirst()
+        try {
+            writeInProgress = true
+            if (Build.VERSION.SDK_INT >= 33) {
+                val result = activeGatt.writeCharacteristic(
+                    characteristic, frame, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                )
+                if (result != BluetoothGatt.GATT_SUCCESS) {
+                    writeInProgress = false
+                    log("writeCharacteristic вернул ошибку: $result")
+                    commandQueue.clear()
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                @Suppress("DEPRECATION")
+                characteristic.value = frame
+                @Suppress("DEPRECATION")
+                val accepted = activeGatt.writeCharacteristic(characteristic)
+                if (!accepted) {
+                    writeInProgress = false
+                    log("Android отклонил запись команды.")
+                    commandQueue.clear()
+                }
+            }
+        } catch (e: Exception) {
+            writeInProgress = false
+            log("Ошибка BLE-записи: ${e.message}")
+            commandQueue.clear()
+        }
+    }
+
+    private fun handleAuthFrame(frame: ByteArray) {
+        val key = sessionKey ?: return
+        try {
+            val packet = CmfProtocol.decode(frame, key)
+            log("AUTH RX cmd=0x${packet.command.toString(16).uppercase()} payload=${packet.payload.size} bytes")
+            when (packet.command) {
+                0x0049 -> {
+                    log("Часы ответили AUTH_WATCH_MAC. Запрашиваю nonce.")
+                    sendAuthCommand(0x804B, byteArrayOf(0xA5.toByte()))
+                }
+                0x004C -> {
+                    val baseKey = k1 ?: throw IllegalStateException("K1 отсутствует")
+                    require(packet.payload.isNotEmpty()) { "Пустой AUTH_NONCE_REPLY" }
+                    sessionKey = CmfProtocol.deriveSessionKey(packet.payload, baseKey)
+                    log("Nonce получен. Переключаюсь на session key.")
+                    sendAuthCommand(0x804D, byteArrayOf(0xA5.toByte()))
+                }
+                0x0004 -> log("УСПЕХ: D395 AUTHENTICATED_CONFIRM_REPLY. Сессия авторизована.")
+                0xA061 -> log("Часы вернули AUTH_FAILED: K1 неверный или авторизация отклонена.")
+                else -> log("Ответ авторизации не распознан: 0x${packet.command.toString(16)}")
+            }
+        } catch (e: Exception) {
+            log("Не удалось расшифровать/проверить AUTH-ответ: ${e.message}")
         }
     }
 
