@@ -89,6 +89,10 @@ class MainActivity : Activity() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(16, 16, 16, 16)
+            // Move the connect button down by approximately 2 cm (126 dp).
+            addView(android.view.View(this@MainActivity), LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, (126 * resources.displayMetrics.density).toInt()
+            ))
             addView(connectButton)
             addView(disconnectButton)
             addView(ScrollView(this@MainActivity).apply { addView(output) },
